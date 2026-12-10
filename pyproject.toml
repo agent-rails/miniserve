@@ -8,6 +8,7 @@ dependencies = ["torch>=2.5", "safetensors>=0.4", "tokenizers>=0.20"]
 
 [dependency-groups]
 dev = ["pytest>=8", "transformers>=4.51", "ruff>=0.6", "pyright>=1.1"]
+vllm = ["vllm==0.35.0; sys_platform == 'linux'"]
 
 [build-system]
 requires = ["hatchling"]
