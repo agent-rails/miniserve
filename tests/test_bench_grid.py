@@ -68,7 +68,7 @@ def test_missing_records_names_the_absent_cells():
 
 
 def test_kv_cache_bytes_matches_hand_calculation(config):
-    cell = GridCell(batch=4, context=100, steps=28)
+    cell = GridCell(batch=4, context=100, steps=25)
     per_token = config.num_layers * 2 * config.num_kv_heads * config.head_dim * 2
     assert kv_cache_bytes(config, cell) == per_token * 4 * 128
 

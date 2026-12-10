@@ -11,6 +11,7 @@ ARM_GROUPS: dict[str, tuple[str, ...]] = {
 BATCHES = (1, 4, 16)
 CONTEXTS = (128, 512, 2048)
 OUTPUT_STEPS = 128
+WARMUP_STEPS = 3
 BFLOAT16_BYTES = 2
 
 
@@ -22,7 +23,7 @@ class GridCell:
 
     @property
     def buffer_tokens(self) -> int:
-        return self.context + self.steps
+        return self.context + WARMUP_STEPS + self.steps
 
 
 @dataclass(frozen=True)
