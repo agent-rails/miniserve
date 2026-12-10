@@ -93,9 +93,9 @@ class Qwen3:
         k = Rope.apply(k, cos, sin)
         k_all, v_all = kv.update(layer, k, v)
         group = c.num_heads // c.num_kv_heads
-        k_all = k_all.repeat_interleave(group, dim=1)
-        v_all = v_all.repeat_interleave(group, dim=1)
-        out = F.scaled_dot_product_attention(q, k_all, v_all, attn_mask=mask)
+        grouped_q = q.reshape(batch, c.num_kv_heads, group * new, c.head_dim)
+        out = F.scaled_dot_product_attention(grouped_q, k_all, v_all, attn_mask=mask.repeat(1, 1, group, 1))
+        out = out.view(batch, c.num_heads, new, c.head_dim)
         out = out.transpose(1, 2).reshape(batch, new, c.num_heads * c.head_dim)
         return F.linear(out, w[p + "o_proj.weight"])
 
