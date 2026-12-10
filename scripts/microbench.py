@@ -5,27 +5,23 @@ import time
 
 import torch
 
-from miniserve.config import load_config, resolve_snapshot
+from miniserve.config import PINNED_MODELS, ModelConfig, load_config, resolve_snapshot
+from miniserve.device import DEVICE_NAMES, describe_hardware, open_device, synchronize
 from miniserve.kv_contiguous import ContiguousKV
 from miniserve.model import Qwen3, causal_mask
 
 DTYPES = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
 
 
-def sync(device: torch.device) -> None:
-    if device.type == "mps":
-        torch.mps.synchronize()
-
-
 def timed(fn, device: torch.device, warmup: int, reps: int) -> list[float]:
     for _ in range(warmup):
         fn()
-    sync(device)
+    synchronize(device)
     samples = []
     for _ in range(reps):
         start = time.perf_counter()
         fn()
-        sync(device)
+        synchronize(device)
         samples.append((time.perf_counter() - start) * 1000)
     return samples
 
@@ -59,25 +55,33 @@ def decode_step_bench(model: Qwen3, batch: int, context: int, warmup: int, reps:
 
 
 def gather_bench(
-    device: torch.device, dtype: torch.dtype, batch: int, context: int, block: int, warmup: int, reps: int
+    config: ModelConfig,
+    device: torch.device,
+    dtype: torch.dtype,
+    batch: int,
+    context: int,
+    block: int,
+    warmup: int,
+    reps: int,
 ) -> dict:
+    heads, head_dim = config.num_kv_heads, config.head_dim
     blocks_per_seq = context // block
     pool_blocks = batch * blocks_per_seq * 2
-    pool = torch.randn(pool_blocks, block, 8, 128, device=device, dtype=dtype)
+    pool = torch.randn(pool_blocks, block, heads, head_dim, device=device, dtype=dtype)
     table = torch.randperm(pool_blocks, device=device)[: batch * blocks_per_seq].view(batch, blocks_per_seq)
-    contiguous = torch.randn(batch, context, 8, 128, device=device, dtype=dtype)
+    contiguous = torch.randn(batch, context, heads, head_dim, device=device, dtype=dtype)
 
-    per_step = 2 * 28
+    per_step = 2 * config.num_layers
 
     flat = table.flatten()
 
     def gather_advanced() -> None:
         for _ in range(per_step):
-            pool[table].view(batch, context, 8, 128)
+            pool[table].view(batch, context, heads, head_dim)
 
     def gather() -> None:
         for _ in range(per_step):
-            torch.index_select(pool, 0, flat).view(batch, context, 8, 128)
+            torch.index_select(pool, 0, flat).view(batch, context, heads, head_dim)
 
     def copy() -> None:
         for _ in range(per_step):
@@ -97,7 +101,8 @@ def gather_bench(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--device", required=True, choices=["mps", "cpu"])
+    parser.add_argument("--device", required=True, choices=DEVICE_NAMES)
+    parser.add_argument("--model", required=True, choices=list(PINNED_MODELS))
     parser.add_argument("--dtype", required=True, choices=list(DTYPES))
     parser.add_argument("--batches", default="1,2,4,8,16")
     parser.add_argument("--context", type=int, default=256)
@@ -105,15 +110,16 @@ def main() -> None:
     parser.add_argument("--reps", type=int, default=30)
     args = parser.parse_args()
 
-    device = torch.device(args.device)
-    if device.type == "mps" and not torch.backends.mps.is_available():
-        raise RuntimeError("mps unavailable")
+    device = open_device(args.device)
     dtype = DTYPES[args.dtype]
-    snapshot = resolve_snapshot()
+    snapshot = resolve_snapshot(args.model)
     model = Qwen3.load(snapshot, load_config(snapshot), device, dtype)
 
     result = {
         "device": args.device,
+        **describe_hardware(device),
+        "model": args.model,
+        "model_revision": PINNED_MODELS[args.model][1],
         "dtype": args.dtype,
         "context": args.context,
         "torch": torch.__version__,
@@ -122,7 +128,9 @@ def main() -> None:
     }
     for batch in [int(b) for b in args.batches.split(",")]:
         result["decode"][batch] = decode_step_bench(model, batch, args.context, args.warmup, args.reps)
-        result["gather"][batch] = gather_bench(device, dtype, batch, args.context, 16, args.warmup, args.reps)
+        result["gather"][batch] = gather_bench(
+            model.config, device, dtype, batch, args.context, 16, args.warmup, args.reps
+        )
     print(json.dumps(result, indent=2))
 
 

@@ -85,8 +85,8 @@ uv sync                                   # install
 uv run pytest -q                          # run all tests
 uv run ruff check . && uv run pyright     # lint and type-check
 
-uv run python scripts/microbench_mps.py --device mps --dtype bfloat16
-uv run python scripts/run_matrix.py --device mps --dtype bfloat16 \
+uv run python scripts/microbench.py --device mps --model qwen3-0.6b --dtype bfloat16
+uv run python scripts/run_matrix.py --device mps --model qwen3-0.6b --dtype bfloat16 \
     --n 48 --reps 3 --out bench_results/matrix_mps_bf16.jsonl
 ```
 

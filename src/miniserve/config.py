@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-MODEL_REPO = "models--Qwen--Qwen3-0.6B"
-MODEL_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
+PINNED_MODELS = {
+    "qwen3-0.6b": ("models--Qwen--Qwen3-0.6B", "c1899de289a04d12100db370d81485cdf75e47ca"),
+    "qwen3-4b": ("models--Qwen--Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c"),
+}
 
 
 @dataclass(frozen=True)
@@ -26,9 +28,12 @@ class ModelConfig:
         return 2 * self.num_layers * self.num_kv_heads * self.head_dim * 2
 
 
-def resolve_snapshot(hub_dir: Path | None = None) -> Path:
+def resolve_snapshot(model: str, hub_dir: Path | None = None) -> Path:
+    if model not in PINNED_MODELS:
+        raise ValueError(f"unpinned model {model!r}")
+    repo, revision = PINNED_MODELS[model]
     hub = hub_dir if hub_dir is not None else Path.home() / ".cache" / "huggingface" / "hub"
-    snapshot = hub / MODEL_REPO / "snapshots" / MODEL_REVISION
+    snapshot = hub / repo / "snapshots" / revision
     if not snapshot.is_dir():
         raise FileNotFoundError(f"pinned snapshot missing: {snapshot}")
     return snapshot

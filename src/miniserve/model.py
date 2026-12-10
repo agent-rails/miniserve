@@ -55,9 +55,17 @@ class Qwen3:
 
     @classmethod
     def load(cls, snapshot: Path, config: ModelConfig, device: torch.device, dtype: torch.dtype) -> "Qwen3":
+        shards = sorted(snapshot.glob("model*.safetensors"))
+        if not shards:
+            raise FileNotFoundError(f"no safetensors weights in {snapshot}")
         weights: dict[str, torch.Tensor] = {}
-        for name, tensor in load_file(str(snapshot / "model.safetensors"), device="cpu").items():
-            weights[name] = tensor.to(device=device, dtype=dtype)
+        for shard in shards:
+            for name, tensor in load_file(str(shard), device="cpu").items():
+                if name in weights:
+                    raise ValueError(f"tensor {name!r} appears in more than one shard")
+                weights[name] = tensor.to(device=device, dtype=dtype)
+        if "lm_head.weight" not in weights:
+            weights["lm_head.weight"] = weights["model.embed_tokens.weight"]
         expected = 3 + config.num_layers * 11
         if len(weights) != expected:
             raise ValueError(f"unexpected tensor count {len(weights)}, expected {expected}")

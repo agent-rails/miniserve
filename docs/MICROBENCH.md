@@ -1,6 +1,6 @@
 # Phase 1.5 microbenchmark: MPS decode step and block gather
 
-Measured, one session. Reproduce: `uv run python scripts/microbench_mps.py --device mps --dtype bfloat16`. Raw output: `bench_results/microbench_mps_bf16.json`.
+Measured, one session. Reproduce: `uv run python scripts/microbench.py --device mps --model qwen3-0.6b --dtype bfloat16`. Raw output: `bench_results/microbench_mps_bf16.json`.
 
 ## Setup
 

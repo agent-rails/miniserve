@@ -7,7 +7,8 @@ from tokenizers import Tokenizer
 from miniserve.allocator import BlockAllocator
 from miniserve.bench.configs import BLOCK_SIZE, MAX_MODEL_LEN, MAX_PROMPT_TOKENS
 from miniserve.bench.workload import generate_workload
-from miniserve.config import load_config, resolve_snapshot
+from miniserve.config import PINNED_MODELS, load_config, resolve_snapshot
+from miniserve.device import DEVICE_NAMES, open_device
 from miniserve.engine import Engine, Request, TokenEvent
 from miniserve.generate import greedy_generate
 from miniserve.kv_paged import PagedKV
@@ -38,12 +39,14 @@ def first_divergence(a: list[int], b: list[int]) -> int | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--device", required=True, choices=DEVICE_NAMES)
+    parser.add_argument("--model", required=True, choices=list(PINNED_MODELS))
     parser.add_argument("--count", type=int, default=16)
     parser.add_argument("--new-tokens", type=int, default=48)
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args()
 
-    snapshot = resolve_snapshot()
+    snapshot = resolve_snapshot(args.model)
     config = load_config(snapshot)
     tokenizer = Tokenizer.from_file(str(snapshot / "tokenizer.json"))
     items = generate_workload(tokenizer, args.count, args.seed, None, args.new_tokens, MAX_PROMPT_TOKENS)
@@ -54,7 +57,7 @@ def main() -> None:
     }
     del reference_model
 
-    candidate_model = Qwen3.load(snapshot, config, torch.device("mps"), torch.bfloat16)
+    candidate_model = Qwen3.load(snapshot, config, open_device(args.device), torch.bfloat16)
     candidate = engine_tokens(candidate_model, items)
 
     rows = []

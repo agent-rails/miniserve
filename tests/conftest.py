@@ -8,7 +8,7 @@ from miniserve.model import Qwen3
 
 @pytest.fixture(scope="session")
 def snapshot():
-    return resolve_snapshot()
+    return resolve_snapshot("qwen3-0.6b")
 
 
 @pytest.fixture(scope="session")

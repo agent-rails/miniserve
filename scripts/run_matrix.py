@@ -27,7 +27,8 @@ from miniserve.bench.configs import (
 from miniserve.bench.driver import run_workload
 from miniserve.bench.metrics import summarize
 from miniserve.bench.workload import WorkItem, generate_workload
-from miniserve.config import load_config, resolve_snapshot
+from miniserve.config import PINNED_MODELS, load_config, resolve_snapshot
+from miniserve.device import DEVICE_NAMES, describe_hardware, open_device, release_cache, synchronize
 from miniserve.engine import Engine
 from miniserve.generate import greedy_generate
 from miniserve.kv_paged import PagedKV
@@ -40,11 +41,6 @@ MAX_ATTEMPTS = 6
 RETRY_SLEEP_S = 60.0
 BASELINE_CANARIES = 5
 SWEEP_POOLS = [32, 48, 96, 192]
-
-
-def sync(device: torch.device) -> None:
-    if device.type == "mps":
-        torch.mps.synchronize()
 
 
 def build_engine(model: Qwen3, spec: EngineConfig, pool_blocks: int, queue_capacity: int) -> Engine:
@@ -71,8 +67,7 @@ def run_cell(model: Qwen3, spec: EngineConfig, pool_blocks: int, items: list[Wor
     summary = summarize(result)
     del engine
     gc.collect()
-    if model.device.type == "mps":
-        torch.mps.empty_cache()
+    release_cache(model.device)
     return summary
 
 
@@ -103,12 +98,12 @@ def workload_stats(items: list[WorkItem]) -> dict[str, float]:
 
 
 def paging_overhead(model: Qwen3, items: list[WorkItem]) -> dict[str, float]:
-    sync(model.device)
+    synchronize(model.device)
     start = time.perf_counter()
     contiguous_tokens = 0
     for item in items:
         contiguous_tokens += len(greedy_generate(model, list(item.prompt_token_ids), item.max_new_tokens))
-    sync(model.device)
+    synchronize(model.device)
     contiguous_s = time.perf_counter() - start
 
     engine = build_engine(model, CONFIGS["sequential"], AMPLE_POOL_BLOCKS, queue_capacity=len(items))
@@ -127,16 +122,17 @@ def paging_overhead(model: Qwen3, items: list[WorkItem]) -> dict[str, float]:
     }
 
 
-def environment(args: argparse.Namespace) -> dict[str, object]:
+def environment(args: argparse.Namespace, device: torch.device) -> dict[str, object]:
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     dirty = subprocess.run(
         ["git", "status", "--porcelain", "--", ".", ":!bench_results"], capture_output=True, text=True, check=True
     ).stdout.strip()
-    chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
     return {
         "git_sha": sha,
         "git_dirty": bool(dirty),
-        "chip": chip,
+        **describe_hardware(device),
+        "model": args.model,
+        "model_revision": PINNED_MODELS[args.model][1],
         "python": platform.python_version(),
         "torch": torch.__version__,
         "device": args.device,
@@ -160,7 +156,8 @@ def environment(args: argparse.Namespace) -> dict[str, object]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--device", required=True, choices=["mps", "cpu"])
+    parser.add_argument("--device", required=True, choices=DEVICE_NAMES)
+    parser.add_argument("--model", required=True, choices=list(PINNED_MODELS))
     parser.add_argument("--dtype", required=True, choices=list(DTYPES))
     parser.add_argument("--n", type=int, default=64)
     parser.add_argument("--reps", type=int, default=1)
@@ -170,10 +167,8 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
 
-    device = torch.device(args.device)
-    if device.type == "mps" and not torch.backends.mps.is_available():
-        raise RuntimeError("mps unavailable")
-    snapshot = resolve_snapshot()
+    device = open_device(args.device)
+    snapshot = resolve_snapshot(args.model)
     model = Qwen3.load(snapshot, load_config(snapshot), device, DTYPES[args.dtype])
     tokenizer = Tokenizer.from_file(str(snapshot / "tokenizer.json"))
 
@@ -185,7 +180,7 @@ def main() -> None:
             sink.flush()
             print(kind, {k: v for k, v in fields.items() if k != "summary"}, flush=True)
 
-        emit("environment", **environment(args))
+        emit("environment", **environment(args, device))
 
         def make_items(seed: int, rate: float | None, count: int) -> list[WorkItem]:
             return generate_workload(tokenizer, count, seed, rate, MAX_NEW_TOKENS, MAX_PROMPT_TOKENS)
