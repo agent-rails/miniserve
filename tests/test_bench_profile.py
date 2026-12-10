@@ -2,6 +2,7 @@ import json
 import socket
 from pathlib import Path
 
+import pytest
 import torch
 
 from miniserve.bench.profile import device_busy_us, profile_steps, scrub_trace
@@ -61,3 +62,16 @@ def test_profile_writes_a_scrubbed_trace(cpu_model, tmp_path):
     assert "aten::" in text
     assert find_leaks(text, (socket.gethostname(), str(Path.home()), str(tmp_path))) == []
     assert list(tmp_path.glob("raw_trace.json")) == []
+
+
+def test_a_trace_with_an_identifying_event_name_is_not_written(cpu_model, tmp_path, monkeypatch):
+    def tainted(raw):
+        return {"displayTimeUnit": "ms", "traceEvents": [{"ph": "X", "name": "/home/ubuntu/kernel.py", "ts": 0}]}
+
+    monkeypatch.setattr("miniserve.bench.profile.scrub_trace", tainted)
+    step = StaticDecodeStep(cpu_model, 1, 16)
+    step.prime(torch.randint(0, cpu_model.config.vocab_size, (1, 8), generator=torch.Generator().manual_seed(0)))
+    with pytest.raises(RuntimeError, match="home directory"):
+        profile_steps(step, 1, tmp_path / "trace.json", tmp_path)
+    assert not (tmp_path / "trace.json").exists()
+    assert not (tmp_path / "raw_trace.json").exists()

@@ -1,4 +1,7 @@
+import os
+import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -9,6 +12,7 @@ from miniserve.bench.vllm_grid import (
     WARMUP_ITERATIONS,
     engine_arguments,
     measure_cell,
+    open_generate,
     per_step_ms,
     run_plan,
     time_generate,
@@ -107,3 +111,34 @@ def test_run_plan_stops_when_the_time_budget_is_spent(tmp_path):
     with RecordWriter(path) as writer, pytest.raises(TimeoutError, match="budget"):
         run_plan(slow_per_token, 1000, PLAN, 5, 600.0, writer, clock=fake_clock([0.0, 0.0, 1000.0]))
     assert [r["kind"] for r in read_records(path)] == ["cell"]
+
+
+def test_engine_opens_with_usage_reporting_off(monkeypatch):
+    seen: dict[str, object] = {}
+
+    class FakeLLM:
+        def __init__(self, **arguments):
+            seen["usage_off"] = (os.environ.get("VLLM_NO_USAGE_STATS"), os.environ.get("DO_NOT_TRACK"))
+            seen["arguments"] = arguments
+
+        def generate(self, requests, sampling_params, use_tqdm):
+            seen["sampling"] = sampling_params
+            tokens = [0] * sampling_params.max_tokens
+            return [SimpleNamespace(outputs=[SimpleNamespace(token_ids=tokens)]) for _ in requests]
+
+    vllm = ModuleType("vllm")
+    vllm.LLM = FakeLLM
+    vllm.SamplingParams = lambda **fields: SimpleNamespace(**fields)
+    inputs = ModuleType("vllm.inputs")
+    inputs.TokensPrompt = lambda prompt_token_ids: {"prompt_token_ids": prompt_token_ids}
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
+    monkeypatch.setitem(sys.modules, "vllm.inputs", inputs)
+    monkeypatch.setenv("VLLM_NO_USAGE_STATS", "0")
+    monkeypatch.setenv("DO_NOT_TRACK", "0")
+
+    generate = open_generate({"model": "m", "seed": 1})
+
+    assert seen["usage_off"] == ("1", "1")
+    assert seen["arguments"] == {"model": "m", "seed": 1}
+    assert generate([[1, 2], [3, 4]], 5) == [5, 5]
+    assert vars(seen["sampling"]) == {"temperature": 0.0, "max_tokens": 5, "ignore_eos": True, "detokenize": False}

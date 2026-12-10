@@ -1,3 +1,6 @@
+import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -58,3 +61,41 @@ def test_telemetry_that_dies_early_fails_the_run(tmp_path):
         GpuTelemetry(tmp_path / "telemetry.csv", [sys.executable, "-c", "raise SystemExit(3)"]),
     ):
         time.sleep(0.5)
+
+
+def test_telemetry_closes_its_file_when_the_command_cannot_start(tmp_path):
+    telemetry = GpuTelemetry(tmp_path / "telemetry.csv", ["miniserve-no-such-command"])
+    with pytest.raises(FileNotFoundError):
+        telemetry.__enter__()
+    assert telemetry._sink is not None and telemetry._sink.closed
+
+
+def test_telemetry_process_does_not_outlive_a_terminated_run(tmp_path):
+    script = (
+        "import time\n"
+        "from pathlib import Path\n"
+        "from miniserve.bench.telemetry import GpuTelemetry\n"
+        f"with GpuTelemetry(Path({str(tmp_path / 'telemetry.csv')!r}), {TICKER!r}) as telemetry:\n"
+        "    print(telemetry._process.pid, flush=True)\n"
+        "    time.sleep(60)\n"
+    )
+    run = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    assert run.stdout is not None
+    child = int(run.stdout.readline())
+    try:
+        run.send_signal(signal.SIGTERM)
+        assert run.wait(timeout=20) == 128 + signal.SIGTERM
+        deadline = time.monotonic() + 5
+        alive = True
+        while alive and time.monotonic() < deadline:
+            try:
+                os.kill(child, 0)
+                time.sleep(0.05)
+            except ProcessLookupError:
+                alive = False
+        assert not alive
+    finally:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass

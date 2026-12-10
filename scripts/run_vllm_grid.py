@@ -38,10 +38,14 @@ def main() -> None:
     snapshot = resolve_snapshot(args.model)
     arguments = engine_arguments(snapshot, args.arm, plans[0].cells, args.memory_fraction, args.seed)
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain", "--", ".", ":!bench_results"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     with RecordWriter(args.out) as writer:
         writer.write(
             "environment",
             git_sha=sha,
+            git_dirty=bool(dirty),
             accelerator=torch.cuda.get_device_name(0),
             cuda=torch.version.cuda,
             model=args.model,

@@ -5,6 +5,7 @@ from typing import Any
 
 from torch.profiler import ProfilerActivity, profile
 
+from miniserve.bench.publishable import find_leaks
 from miniserve.device import synchronize
 from miniserve.static_step import StaticDecodeStep
 
@@ -55,8 +56,12 @@ def profile_steps(step: StaticDecodeStep, steps: int, trace_out: Path, scratch: 
     profiler.export_chrome_trace(str(raw_path))
     trace = scrub_trace(json.loads(raw_path.read_text()))
     raw_path.unlink()
+    text = json.dumps(trace)
+    leaks = find_leaks(text, ())
+    if leaks:
+        raise RuntimeError(f"scrubbed trace still holds: {', '.join(leaks)}")
     trace_out.parent.mkdir(parents=True, exist_ok=True)
-    trace_out.write_text(json.dumps(trace))
+    trace_out.write_text(text)
     busy_us = device_busy_us(trace) if device.type == "cuda" else None
     return {
         "steps": steps,

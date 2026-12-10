@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import socket
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ def main() -> None:
     parser.add_argument("--forbid", action="append", default=[])
     args = parser.parse_args()
 
-    leaks = scan_tree(args.dir, (socket.gethostname(), *args.forbid))
+    leaks = scan_tree(args.dir, (socket.gethostname(), getpass.getuser(), *args.forbid))
     for name, found in leaks.items():
         print(f"{name}: {', '.join(found)}")
     if leaks:

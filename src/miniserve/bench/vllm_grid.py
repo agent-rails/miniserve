@@ -1,4 +1,5 @@
 import importlib
+import os
 import statistics
 import time
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from miniserve.bench.records import RecordWriter
 WARMUP_ITERATIONS = 3
 TIMED_ITERATIONS = 10
 ARM_EAGER: dict[str, bool] = {"vllm-default": False, "vllm-eager": True}
+USAGE_REPORTING_OFF = {"VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1"}
 
 Generate = Callable[[list[list[int]], int], list[int]]
 
@@ -69,6 +71,7 @@ def measure_cell(generate: Generate, vocab_size: int, cell: GridCell, seed: int)
 
 
 def open_generate(arguments: dict[str, Any]) -> Generate:
+    os.environ.update(USAGE_REPORTING_OFF)
     vllm: Any = importlib.import_module("vllm")
     inputs: Any = importlib.import_module("vllm.inputs")
     llm: Any = vllm.LLM(**arguments)
