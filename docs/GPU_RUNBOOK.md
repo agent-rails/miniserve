@@ -23,6 +23,8 @@ The clocks differ and the write-up must say so. miniserve times every step with 
 
 - No Hugging Face token on the VM. Both models are public.
 - No SSH agent forwarding. Copy results off with `scp` from the laptop.
+- Work inside `tmux`, so a dropped SSH connection does not end a run.
+- Run only a commit that has been reviewed. Check it out by its full SHA.
 - Set the provider's auto-stop before starting. Budget 3 hours of wall clock and 60 GB of disk.
 - Nothing from the VM is published until `scripts/check_publishable.py` passes on it.
 
@@ -30,12 +32,16 @@ The clocks differ and the write-up must say so. miniserve times every step with 
 
 ```bash
 git clone https://github.com/agent-rails/miniserve.git && cd miniserve
+git checkout --detach "$REVIEWED_SHA" && test "$(git rev-parse HEAD)" = "$REVIEWED_SHA" || exit 1
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 uv sync --frozen --group vllm
 uv run python -c "import torch, vllm; print(torch.__version__, torch.version.cuda, vllm.__version__)"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 ```
 
-Expected: torch 2.14.0 and vllm 0.35.0. Stop if either differs.
+`REVIEWED_SHA` is the full commit SHA that was reviewed, set by hand before this block. Expected: torch 2.14.0 and vllm 0.35.0. Stop if either differs.
+
+vLLM reports usage statistics to its project by default. The two variables turn that off, and `run_vllm_grid.py` sets them again before it imports vLLM.
 
 Download both pinned revisions, record a checksum manifest, then go offline.
 
@@ -49,11 +55,11 @@ for cache_name, revision in PINNED_MODELS.values():
     print(snapshot_download(repo, revision=revision))
 PY
 mkdir -p bench_results/gpu
-find ~/.cache/huggingface/hub/models--Qwen--Qwen3-* -name "*.safetensors" | sort | xargs sha256sum | awk '{print $1}' > bench_results/gpu/model_sha256.txt
+(cd ~/.cache/huggingface/hub && find models--Qwen--Qwen3-*/snapshots -name "*.safetensors" | sort | xargs sha256sum) > bench_results/gpu/model_sha256.txt
 export HF_HUB_OFFLINE=1
 ```
 
-The manifest holds digests only, in sorted path order, so it carries no home directory.
+Each manifest line is a digest and a path relative to the hub cache, so it names the model, the revision and the file, and carries no home directory.
 
 ## Smoke step
 
@@ -110,12 +116,31 @@ The trace is rewritten before it is saved. Only event name, category, phase and 
 
 ## Analyse, gate, copy off
 
+On the VM:
+
 ```bash
+pgrep nvidia-smi && exit 1
 uv run python scripts/analyze_grid.py --results-dir bench_results/gpu --models qwen3-0.6b qwen3-4b --out bench_results/gpu/summary.csv
-uv run python scripts/check_publishable.py --dir bench_results/gpu
+uv run python scripts/check_publishable.py --dir bench_results/gpu --forbid "$INSTANCE_ID" --forbid "$PROJECT_ID" || exit 1
+tar -C bench_results -czf gpu-results.tar.gz gpu
+sha256sum gpu-results.tar.gz
+hostname
 ```
 
-The gate forbids the VM's hostname, and `--forbid` adds any other string. It fails on an IPv4 address, a home directory path, a GPU UUID, a PCI bus id, a Hugging Face token or an SSH key. Copy `bench_results/gpu` to the laptop only after it passes, then stop the VM.
+`pgrep` must print nothing: a telemetry process that is still running would keep writing after the gate. `INSTANCE_ID` and `PROJECT_ID` are the provider's names for this VM and account, set by hand.
+
+The gate forbids the VM's hostname and user name, and `--forbid` adds any other string. It fails on an IPv4 or IPv6 address, a MAC address, a home directory path, a GPU or MIG UUID, a PCI bus id, a Hugging Face token, an SSH key, a symbolic link, a file that is not UTF-8 text, and any of those strings in a file name. It does not know a provider's instance or project names unless they are passed with `--forbid`.
+
+On the laptop, copy the archive, check its digest against the one printed on the VM, unpack it into a new directory and run the gate again with the VM's hostname:
+
+```bash
+scp "$VM":miniserve/gpu-results.tar.gz .
+shasum -a 256 gpu-results.tar.gz
+mkdir gpu-results && tar -C gpu-results -xzf gpu-results.tar.gz
+uv run python scripts/check_publishable.py --dir gpu-results/gpu --forbid "$VM_HOSTNAME" --forbid "$INSTANCE_ID" --forbid "$PROJECT_ID"
+```
+
+Stop the VM once the second gate passes. Before the first CUDA trace is published, read its distinct event names by hand: the gate has only been run on CPU traces.
 
 ## Not yet verified
 
@@ -123,4 +148,8 @@ The gate forbids the VM's hostname, and `--forbid` adds any other string. It fai
 - vLLM 0.35.0 has not been imported or run from this lock file. The lock resolves, and nothing more is known.
 - Usable memory on a rented L4, startup time per process and the price per hour.
 - Whether the profiler attributes kernels inside a CUDA graph replay.
+- What a CUDA profiler trace holds in its event names. Only CPU traces have been inspected.
+- Whether vLLM sends usage statistics from the in-process `LLM` path, and whether the two variables stop it. The variable names come from the vLLM 0.35.0 source.
+- The copy-off commands in this document. None has been run.
+- The time budget is checked between cells, so a process can overrun `--max-seconds` by one cell plus engine startup. The provider's auto-stop is the hard limit.
 - Whether `--memory-fraction 0.85` and `--memory-budget-gb 20` suit the card. Both are estimates.
