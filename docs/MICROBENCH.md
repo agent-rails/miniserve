@@ -23,7 +23,7 @@ Fifty-six gathers equal one decode step: keys and values for 28 layers. The gath
 
 ## Findings
 
-1. Decode step time is 22 ms at batch 1 and stays within 2% of that through batch 4. The weights are about 1.19 GB. At the 400 GB/s memory bandwidth listed in Apple's specification (not measured here), reading them takes about 3 ms. The gap and the flat scaling are consistent with a step dominated by per-operation overhead rather than memory bandwidth. This is an inference. No profiler run confirms it.
+1. Decode step time is 22 ms at batch 1 and stays between 21 and 23 ms through batch 4. The weights are about 1.19 GB. At the 400 GB/s memory bandwidth listed in Apple's specification (not measured here), reading them takes about 3 ms. The gap and the flat scaling are consistent with a step dominated by per-operation overhead rather than memory bandwidth. This is an inference. No profiler run confirms it.
 2. Batching reduces cost per sequence: 22.2 ms per sequence at batch 1, 2.4 ms at batch 16. On this machine the gain comes mostly from amortizing a fixed per-step cost.
 3. Gathering KV blocks with advanced indexing (`pool[table]`) costs 23 ms per step at batch 16, which is 61% of the measured decode step. `torch.index_select` on the flattened block ids costs 2.0 ms, about the same as a plain clone. The paged cache uses `index_select`.
 4. Gather cost with `index_select` is a copy cost. It is real but small at these sizes. It does not support or refute any claim about a fused paged kernel.
